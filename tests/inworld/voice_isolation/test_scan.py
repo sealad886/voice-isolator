@@ -74,12 +74,13 @@ def _metal_or_skip():
 @pytest.mark.parametrize("frames", [1, 2, 46, 203])
 @pytest.mark.parametrize("carried", [False, True])
 @pytest.mark.parametrize("gated", [False, True])
-def test_the_metal_scan_matches_the_recurrence(frames, carried, gated):
+@pytest.mark.parametrize("states", [7, 16])
+def test_the_metal_scan_matches_the_recurrence(frames, carried, gated, states):
     _metal_or_skip()
-    kw = _inputs(3, frames, 37, 16, seed=frames)
+    kw = _inputs(3, frames, 37, states, seed=frames)
     if not gated:
         kw["z"] = None
-    state = torch.randn(3, 37, 16) if carried else None
+    state = torch.randn(3, 37, states) if carried else None
 
     y, h = scan.selective_scan(**{
         k: None if v is None else v.to("mps") for k, v in kw.items()
