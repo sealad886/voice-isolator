@@ -170,10 +170,13 @@ def test_the_mamba_module_carries_its_convolution_and_state(kernel_size):
     x = torch.randn(2, 25, 8)
     with torch.inference_mode():
         whole, (tail, state) = mamba(x)
+        without_carry, discarded = mamba(x, return_state=False)
         first, carried = mamba(x[:, :1])
         assert carried[0].shape == (2, 16, kernel_size - 1)
         second, carried = mamba(x[:, 1:9], carried)
         third, (tail2, state2) = mamba(x[:, 9:], carried)
+    assert discarded is None
+    assert torch.equal(without_carry, whole)
     assert torch.allclose(torch.cat([first, second, third], 1),
                           whole,
                           atol=1e-5)
