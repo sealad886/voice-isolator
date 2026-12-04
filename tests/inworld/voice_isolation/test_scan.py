@@ -112,9 +112,10 @@ def test_fast_decays_do_not_overflow():
     assert torch.allclose(y, ref, atol=1e-4, rtol=1e-4)
 
 
-def test_the_mamba_module_carries_its_convolution_and_state():
+@pytest.mark.parametrize("kernel_size", [1, 3])
+def test_the_mamba_module_carries_its_convolution_and_state(kernel_size):
     torch.manual_seed(0)
-    mamba = model.Mamba(8, 4, 3, 2).eval()
+    mamba = model.Mamba(8, 4, kernel_size, 2).eval()
     with torch.no_grad():
         for p in mamba.parameters():
             p.add_(torch.randn_like(p) * 0.1)
@@ -122,7 +123,7 @@ def test_the_mamba_module_carries_its_convolution_and_state():
     with torch.inference_mode():
         whole, (tail, state) = mamba(x)
         first, carried = mamba(x[:, :1])
-        assert carried[0].shape == (2, 16, 2)
+        assert carried[0].shape == (2, 16, kernel_size - 1)
         second, carried = mamba(x[:, 1:9], carried)
         third, (tail2, state2) = mamba(x[:, 9:], carried)
     assert torch.allclose(torch.cat([first, second, third], 1),
@@ -130,7 +131,8 @@ def test_the_mamba_module_carries_its_convolution_and_state():
                           atol=1e-5)
     assert torch.allclose(tail2, tail, atol=1e-5) and torch.allclose(
         state2, state, atol=1e-5)
-    assert tail.shape == (2, 16, 2)
+    assert tail.shape == (2, 16, kernel_size - 1)
+    assert tail.untyped_storage().nbytes() == tail.numel() * tail.element_size()
 
 
 def test_the_two_sided_block_is_causal_only_when_streaming():

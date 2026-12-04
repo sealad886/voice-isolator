@@ -413,8 +413,8 @@ class Mamba(torch.nn.Module):
             groups=self.conv1d.groups,
         )[..., :frames]
         needed = self.conv1d.kernel_size[0] - 1
-        padded = torch.nn.functional.pad(history, (needed, 0))
-        tail = padded[..., padded.shape[-1] - needed:]
+        tail = history[..., max(0, history.shape[-1] - needed):]
+        tail = torch.nn.functional.pad(tail, (needed - tail.shape[-1], 0))
         u = torch.nn.functional.silu(convolved).transpose(1, 2)
         dt, b, c = torch.split(self.x_proj(u),
                                [self.dt_rank, self.d_state, self.d_state],
