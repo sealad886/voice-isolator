@@ -398,7 +398,9 @@ class Mamba(torch.nn.Module):
         self,
         x: torch.Tensor,
         state: tuple[torch.Tensor, torch.Tensor] | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        *,
+        return_state: bool = True,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         frames = x.shape[1]
         xz = self.in_proj(x)
         u, z = xz.chunk(2, dim=-1)
@@ -412,9 +414,11 @@ class Mamba(torch.nn.Module):
             padding=0 if state is not None else self.conv1d.padding[0],
             groups=self.conv1d.groups,
         )[..., :frames]
-        needed = self.conv1d.kernel_size[0] - 1
-        tail = history[..., max(0, history.shape[-1] - needed):]
-        tail = torch.nn.functional.pad(tail, (needed - tail.shape[-1], 0))
+        tail = None
+        if return_state:
+            needed = self.conv1d.kernel_size[0] - 1
+            tail = history[..., max(0, history.shape[-1] - needed):]
+            tail = torch.nn.functional.pad(tail, (needed - tail.shape[-1], 0))
         u = torch.nn.functional.silu(convolved).transpose(1, 2)
         dt, b, c = torch.split(self.x_proj(u),
                                [self.dt_rank, self.d_state, self.d_state],
@@ -425,7 +429,8 @@ class Mamba(torch.nn.Module):
         y, ssm = scan.selective_scan(u, delta, -torch.exp(self.A_log.float()),
                                      b, c, self.D, z,
                                      None if state is None else state[1])
-        return self.out_proj(y.to(xz.dtype)), (tail, ssm)
+        carried = (tail, ssm) if tail is not None else None
+        return self.out_proj(y.to(xz.dtype)), carried
 
 
 class BidirectionalMamba(torch.nn.Module):
@@ -443,14 +448,14 @@ class BidirectionalMamba(torch.nn.Module):
         self.norm = torch.nn.LayerNorm(width)
 
     def forward(self, x: torch.Tensor, causal: bool = False) -> torch.Tensor:
-        forward, _ = self.forward_blocks(x)
+        forward, _ = self.forward_blocks(x, return_state=False)
         if self.causal:
             return self.norm(self.output_proj(forward + x))
         if causal:
             return self.norm(
                 self.output_proj(
                     torch.cat((forward + x, torch.zeros_like(x)), dim=-1)))
-        backward, _ = self.backward_blocks(x.flip(1))
+        backward, _ = self.backward_blocks(x.flip(1), return_state=False)
         return self.norm(
             self.output_proj(
                 torch.cat((forward + x, backward.flip(1) + x), dim=-1)))
