@@ -62,7 +62,9 @@ class Runtime:
     def enhance(self, audio: torch.Tensor, **windows) -> torch.Tensor:
         """Renders CPU audio in overlapping windows on Metal."""
         with mx.stream(mx.gpu):
-            return self.model.render_windows(audio, self._render, **windows)
+            return self.model._render(  # pylint: disable=protected-access
+                audio, windows.get("chunk_seconds"),
+                windows.get("overlap_seconds"), False, self._render)[0]
 
     def _render(self, audio: torch.Tensor) -> torch.Tensor:
         spectrum = self.model.stft(audio)

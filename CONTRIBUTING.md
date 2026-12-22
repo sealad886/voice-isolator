@@ -38,7 +38,7 @@ After `make install`, `make test` passes with nothing failing and these skips; `
 - The demo tests, without the `demo` extra.
 - The MLX tests, without the `mlx` extra and Metal access on Apple silicon.
 - The Mamba kernel tests, without the `fast` extra, which needs CUDA.
-- The `cuda` kernel and CUDA graph tests, without a CUDA GPU.
+- The `cuda` kernel and CUDA graph tests, without CUDA or Triton; the Triton import test, without Triton; the two-GPU scan test, with fewer than two GPUs.
 - The autocast parity test, without a GPU.
 - On macOS, the tests that need a case-sensitive file system or Linux's `/proc`.
 
