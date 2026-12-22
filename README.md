@@ -93,7 +93,7 @@ voice-isolate sample_14.wav sample_14_streamed.wav --mode streaming --lookahead 
 `inworld/voice-isolator` is the weights' repository, [huggingface.co/inworld/voice-isolator](https://huggingface.co/inworld/voice-isolator): they download on first use and are checked against the checksums in [the registry](https://github.com/inworld-ai/voice-isolator/blob/main/src/inworld/voice_isolation/registry.py).
 The mode picks the checkpoint: `voice-isolator-v1` offline, `voice-isolator-v1-realtime` for streaming.
 `--model` and `VoiceIsolator(...)` also take either name, a local checkpoint path or an `hf://<org>/<repo>/<file>[@<revision>]` location.
-Python 3.10 or later and PyTorch 2.1 or later; `pip install "inworld-voice-isolation[fast]"` adds the CUDA Mamba kernels.
+Python 3.10 or later and PyTorch 2.1 or later. On Linux with NVIDIA CUDA, `pip install "inworld-voice-isolation[fast]"` adds the CUDA Mamba kernels. The extra adds no dependencies on macOS.
 CUDA is used when available, Apple's Metal backend (`mps`) on an Apple-silicon Mac with PyTorch 2.6 or later, and the CPU otherwise; `--device` picks one.
 
 On Apple silicon with macOS 14 or later, run `pip install -e ".[mlx]"` from this checkout to opt into MLX on Metal.
