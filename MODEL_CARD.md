@@ -108,6 +108,21 @@ MLX uses float32 (`auto` or `fp32`) and the same checkpoints. The neural network
 Selecting `mlx` requires Metal access and never silently switches to CPU.
 Live processing speed varies with hardware and stream settings. Test your target workload before using it live.
 
+In a dedicated Python process, if the MLX allocator cache grows under streaming, try a smaller cache before loading the model:
+
+```python
+import mlx.core as mx
+from inworld import voice_isolation
+
+mx.set_cache_limit(2 * 1024**3)  # 2 GiB of reusable Metal buffers
+isolator = voice_isolation.VoiceIsolator(
+    device="mlx", mode="streaming", lookahead_frames=2,
+)
+```
+
+This setting applies to all MLX work in the process. It limits the reusable cache, and active model and inference memory use additional space. Benchmark your workload before choosing the limit.
+
+
 The code, the [interactive demo](https://github.com/inworld-ai/voice-isolator/blob/main/demo/README.md) and the [benchmark](https://github.com/inworld-ai/voice-isolator/blob/main/bench/README.md) are on GitHub: [inworld-ai/voice-isolator](https://github.com/inworld-ai/voice-isolator).
 The demo loads both models at startup: **Offline** processes files and samples into voice and background audio; **Online** streams the microphone for up to 60 seconds with updating waveforms and spectrograms, pausing capture before playback.
 
