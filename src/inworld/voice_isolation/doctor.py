@@ -88,7 +88,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--device",
         default=None,
-        help="cpu, mps or cuda[:N] (default: the one inference would pick).",
+        help="cpu, mps, mlx or cuda[:N] (default: automatic selection).",
     )
     p.add_argument("--json",
                    action="store_true",
@@ -108,12 +108,13 @@ def _environment() -> list[Check]:
     ]
 
 
-def _device_check(device: torch.device, chosen: bool) -> Check:
+def _device_check(device: torch.device | str, chosen: bool) -> Check:
     """Reports the device; warns on an Apple-silicon Mac left on the CPU."""
     old_torch = torch.torch_version.TorchVersion(
         torch.__version__) < isolator.MPS_MIN_TORCH
-    if (not chosen and device.type == "cpu" and sys.platform == "darwin" and
-            platform.machine() == "arm64" and old_torch):
+    if (not chosen and str(device).startswith("cpu") and
+            sys.platform == "darwin" and platform.machine() == "arm64" and
+            old_torch):
         return Check(
             WARN, "device",
             f"cpu: upgrade torch to {isolator.MPS_MIN_TORCH} or later to use"
@@ -199,7 +200,7 @@ def _hub_failure(name: str, spec: str, error: Exception) -> str:
     return f"could not fetch {spec}: {cause or error}"
 
 
-def _run_model(path: str, mode: str, device: torch.device) -> str:
+def _run_model(path: str, mode: str, device: torch.device | str) -> str:
     """Loads a checkpoint and runs half a second of silence through it.
 
     Returns what to add to the model's line where the device has the Triton
@@ -212,7 +213,8 @@ def _run_model(path: str, mode: str, device: torch.device) -> str:
         kernel = model.model.fast_scan == "triton"
         with warnings.catch_warnings():
             # a kernel that does not run is this line's news, said below
-            warnings.simplefilter("ignore", RuntimeWarning)
+            if kernel:
+                warnings.simplefilter("ignore", RuntimeWarning)
             model.isolate(silence, voice_isolation.SR)
         if not kernel:
             return ""
@@ -237,7 +239,7 @@ def _run_model(path: str, mode: str, device: torch.device) -> str:
     return ""
 
 
-def _model_check(spec: str, mode: str, device: torch.device) -> Check:
+def _model_check(spec: str, mode: str, device: torch.device | str) -> Check:
     """Fetches one model and runs it; reports it under its release name."""
     name = registry.name_of(spec, mode)
     try:
@@ -252,13 +254,14 @@ def _model_check(spec: str, mode: str, device: torch.device) -> Check:
         scan = _run_model(path, mode, device)
     # any failure to load or run is reported as this model's FAIL line
     except Exception as error:  # pylint: disable=broad-exception-caught
-        hint = "" if device.type == "cpu" else ": try --device cpu"
+        cpu = str(device).startswith("cpu")
+        hint = "" if cpu else ": try --device cpu"
         return Check(FAIL, name, f"failed on {device}: {error}{hint}")
     return Check(OK, name, f"loads and runs on {device}{scan or ''}")
 
 
 def _summary(checks: list[Check], full: bool, all_cached: bool,
-             names: list[str], device: torch.device) -> str:
+             names: list[str], device: torch.device | str) -> str:
     failed = sum(check.level == FAIL for check in checks)
     if failed:
         noun = "problem" if failed == 1 else "problems"
@@ -266,19 +269,27 @@ def _summary(checks: list[Check], full: bool, all_cached: bool,
     if full:
         return (f"All set: {' and '.join(names)} on {device}"
                 f" (torch {torch.__version__})")
+    command = "voice-isolate-doctor --full"
+    if device == "mlx":
+        command += " --device mlx"
     if not all_cached:
-        return "Ready to install weights: run voice-isolate-doctor --full"
-    return "Ready: run voice-isolate-doctor --full to run both models"
+        return f"Ready to install weights: run {command}"
+    return f"Ready: run {command} to run both models"
 
 
 def diagnose(args: argparse.Namespace) -> tuple[list[Check], str]:
     """Runs the checks the options ask for; returns them and the summary."""
-    device = (torch.device(args.device)
-              if args.device else isolator.default_device())
     checks = _environment()
+    try:
+        device = isolator.resolve_device(args.device)
+    except RuntimeError as error:
+        checks.append(Check(FAIL, "device", str(error)))
+        return checks, "1 problem: see the FAIL lines above"
     checks.append(_device_check(device, chosen=args.device is not None))
     checks.append(_kernels_check())
-    models = ((args.offline_model, "offline"), (args.online_model, "streaming"))
+    models = ((isolator.backend_model_spec(args.offline_model, "offline",
+                                           device), "offline"),
+              (args.online_model, "streaming"))
     names = [registry.name_of(spec, mode) for spec, mode in models]
     cache, all_cached = _cache_checks(names)
     checks.extend(cache)

@@ -46,6 +46,9 @@ python demo/app.py --offline-model offline.safetensors --online-model realtime.s
 
 These options also accept registry names and `hf://` locations. Each checkpoint
 must support its tab's mode. `--device` and `--precision` apply to both models.
+On Apple silicon with macOS 14 or later, install with
+`pip install -e ".[demo,mlx]"` and pass `--device mlx` for MLX on Metal in both
+tabs.
 Live operation needs a device that processes audio faster than it arrives.
 If the device or connection falls behind, capture pauses at roughly four
 seconds of pending audio and finishes the recording. Startup runs half a second

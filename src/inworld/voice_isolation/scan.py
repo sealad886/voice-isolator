@@ -45,9 +45,14 @@ BLOCK_BYTES = 1 << 28
 METAL_STATES = 16
 TRITON_STATES = 64
 _KERNEL: dict = {}
-_METAL_SOURCE = """
+_METAL_HEADER = """
+#define SCAN_CAPACITY 16
 #include <metal_stdlib>
 using namespace metal;
+
+#ifndef SCAN_STATE_COUNT
+#define SCAN_STATE_COUNT states
+#endif
 
 kernel void selective_scan(
     device float* y [[buffer(0)]],
@@ -67,26 +72,28 @@ kernel void selective_scan(
     constant uint& gated [[buffer(14)]],
     constant uint& carrying [[buffer(15)]],
     uint index [[thread_position_in_grid]]) {
+"""
+METAL_BODY = """
   if (index >= batch * channels) {
     return;
   }
   const uint row = index / channels;
   const uint channel = index % channels;
-  float h[16];
-  float rate[16];
-  for (uint n = 0; n < states; ++n) {
-    rate[n] = a[channel * states + n];
-    h[n] = carrying ? carried[index * states + n] : 0.0f;
+  float h[SCAN_CAPACITY];
+  float rate[SCAN_CAPACITY];
+  for (uint n = 0; n < SCAN_STATE_COUNT; ++n) {
+    rate[n] = a[channel * SCAN_STATE_COUNT + n];
+    h[n] = carrying ? carried[index * SCAN_STATE_COUNT + n] : 0.0f;
   }
   const float skip = d[channel];
   for (uint t = 0; t < frames; ++t) {
     const uint at = (row * frames + t) * channels + channel;
-    const uint bt = (row * frames + t) * states;
+    const uint bt = (row * frames + t) * SCAN_STATE_COUNT;
     const float step = delta[at];
     const float x = u[at];
     const float drive = step * x;
     float out = 0.0f;
-    for (uint n = 0; n < states; ++n) {
+    for (uint n = 0; n < SCAN_STATE_COUNT; ++n) {
       h[n] = precise::exp(step * rate[n]) * h[n] + drive * b[bt + n];
       out += h[n] * c[bt + n];
     }
@@ -97,11 +104,11 @@ kernel void selective_scan(
     }
     y[at] = out;
   }
-  for (uint n = 0; n < states; ++n) {
-    last[index * states + n] = h[n];
+  for (uint n = 0; n < SCAN_STATE_COUNT; ++n) {
+    last[index * SCAN_STATE_COUNT + n] = h[n];
   }
-}
 """
+_METAL_SOURCE = _METAL_HEADER + METAL_BODY + "}\n"
 
 
 def kernel():
@@ -133,14 +140,21 @@ def triton_available(u: torch.Tensor, a: torch.Tensor) -> bool:
             triton_kernel() is not None)
 
 
-def metal_kernel():
+def metal_kernel(states: int | None = None):
     """The scan compiled for Apple's GPU, or None where it cannot be."""
-    if "metal" not in _KERNEL:
+    specialize = states == METAL_STATES
+    key = "metal16" if specialize else "metal"
+    if key not in _KERNEL:
+        # A fixed loop bound lets Metal keep the state in registers.
+        source = (f"#define SCAN_STATE_COUNT {METAL_STATES}u\n" +
+                  _METAL_SOURCE if specialize else _METAL_SOURCE)
         try:
-            _KERNEL["metal"] = torch.mps.compile_shader(_METAL_SOURCE)
+            _KERNEL[key] = torch.mps.compile_shader(source)
         except (AttributeError, RuntimeError):
-            _KERNEL["metal"] = None
-    return _KERNEL["metal"]
+            _KERNEL[key] = None
+    if _KERNEL[key] is None and specialize:
+        return metal_kernel()
+    return _KERNEL[key]
 
 
 def _metal(u, delta, a, b, c, d, z, state, library):
@@ -282,7 +296,7 @@ def _scanned(u, delta, a, b, c, d, z, state, use_c):
     if fused is not None:
         return _fused(u, delta, a, b, c, d, z, fused)
     if u.device.type == "mps" and a.shape[-1] <= METAL_STATES:
-        library = metal_kernel()
+        library = metal_kernel(a.shape[-1])
         if library is not None:
             return _metal(u, delta, a, b, c, d, z, state, library)
     batch, frames, channels = u.shape

@@ -143,12 +143,13 @@ def _metal_or_skip():
 @pytest.mark.parametrize("frames", [1, 2, 46, 203])
 @pytest.mark.parametrize("carried", [False, True])
 @pytest.mark.parametrize("gated", [False, True])
-def test_the_metal_scan_matches_the_recurrence(frames, carried, gated):
+@pytest.mark.parametrize("states", [7, 16])
+def test_the_metal_scan_matches_the_recurrence(frames, carried, gated, states):
     _metal_or_skip()
-    kw = _inputs(3, frames, 37, 16, seed=frames)
+    kw = _inputs(3, frames, 37, states, seed=frames)
     if not gated:
         kw["z"] = None
-    state = torch.randn(3, 37, 16) if carried else None
+    state = torch.randn(3, 37, states) if carried else None
 
     y, h = scan.selective_scan(**{
         k: None if v is None else v.to("mps") for k, v in kw.items()
@@ -180,25 +181,30 @@ def test_fast_decays_do_not_overflow():
     assert torch.allclose(y, ref, atol=1e-4, rtol=1e-4)
 
 
-def test_the_mamba_module_carries_its_convolution_and_state():
+@pytest.mark.parametrize("kernel_size", [1, 3])
+def test_the_mamba_module_carries_its_convolution_and_state(kernel_size):
     torch.manual_seed(0)
-    mamba = model.Mamba(8, 4, 3, 2).eval()
+    mamba = model.Mamba(8, 4, kernel_size, 2).eval()
     with torch.no_grad():
         for p in mamba.parameters():
             p.add_(torch.randn_like(p) * 0.1)
     x = torch.randn(2, 25, 8)
     with torch.inference_mode():
         whole, (tail, state) = mamba(x)
+        without_carry, discarded = mamba(x, return_state=False)
         first, carried = mamba(x[:, :1])
-        assert carried[0].shape == (2, 16, 2)
+        assert carried[0].shape == (2, 16, kernel_size - 1)
         second, carried = mamba(x[:, 1:9], carried)
         third, (tail2, state2) = mamba(x[:, 9:], carried)
+    assert discarded is None
+    assert torch.equal(without_carry, whole)
     assert torch.allclose(torch.cat([first, second, third], 1),
                           whole,
                           atol=1e-5)
     assert torch.allclose(tail2, tail, atol=1e-5) and torch.allclose(
         state2, state, atol=1e-5)
-    assert tail.shape == (2, 16, 2)
+    assert tail.shape == (2, 16, kernel_size - 1)
+    assert tail.untyped_storage().nbytes() == tail.numel() * tail.element_size()
 
 
 def test_the_fast_path_convolves_and_scans_as_the_default_either_way():

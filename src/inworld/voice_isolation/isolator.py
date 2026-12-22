@@ -91,6 +91,51 @@ def default_device() -> torch.device:
     return torch.device("cpu")
 
 
+def resolve_device(device: str | torch.device | None,
+                   precision: str = DEFAULT_PRECISION) -> torch.device | str:
+    """Resolves an explicit backend or picks the default PyTorch device."""
+    if device == "mlx":
+        if precision not in ("auto", "fp32"):
+            raise ValueError("MLX supports only --precision auto or fp32.")
+        try:
+            # pylint: disable-next=import-outside-toplevel
+            import mlx.core as mx
+        except (ImportError, OSError) as error:
+            raise RuntimeError(
+                "MLX needs Metal access on Apple silicon. Check GPU access or "
+                'install with pip install "inworld-voice-isolation[mlx]". '
+                f"Alternatively use --device cpu. ({error})") from error
+        if not mx.metal.is_available():
+            raise RuntimeError(
+                "MLX requires Metal on Apple silicon. Use --device cpu.")
+        return device
+    return torch.device(device) if device else default_device()
+
+
+def backend_model_spec(spec: str, mode: str,
+                       device: str | torch.device | None) -> str:
+    """Selects the supported default model group for the backend."""
+    if device == "mlx" and spec == registry.REPO_ID and mode == "offline":
+        return "voice-isolator-v1"
+    return spec
+
+
+def validate_mlx_cache_limit(device: str | torch.device | None,
+                             limit_mib: int | None) -> None:
+    """Validates the optional MLX cache limit before model loading."""
+    if limit_mib is None:
+        return
+    if device != "mlx":
+        raise ValueError("mlx_cache_limit_mib requires device='mlx'.")
+    if (not isinstance(limit_mib, int) or isinstance(limit_mib, bool) or
+            limit_mib < 1):
+        raise ValueError("mlx_cache_limit_mib must be a positive integer.")
+    # MLX accepts a 64-bit byte count on Apple silicon.
+    if limit_mib >= 2**44:
+        raise ValueError(
+            "mlx_cache_limit_mib is too large to express in bytes.")
+
+
 def _windows(window_frames: int | None, crossfade_frames: int | None,
              default: tuple) -> tuple:
     """Resolves the stream's windowing: None takes the default, 0 turns it off.
@@ -201,8 +246,12 @@ def load_model(
     """Builds the isolator's network from a checkpoint, with its architecture.
 
     The architecture is always taken from the checkpoint (see
-    ``read_checkpoint``), never from arguments.
+    ``read_checkpoint``), never from arguments. This returns a PyTorch network.
+    Use ``VoiceIsolator.load(path, device="mlx")`` for MLX inference.
     """
+    if device == "mlx":
+        raise ValueError("load_model returns a PyTorch network. For MLX use "
+                         "VoiceIsolator.load(path, device='mlx').")
     architecture, state = read_checkpoint(path)
     return build_model(architecture, state, path, device)
 
@@ -275,6 +324,7 @@ class VoiceIsolator:
         window_frames: int | None = None,
         crossfade_frames: int | None = None,
         offline_passes: int | None = None,
+        mlx_cache_limit_mib: int | None = None,
         policy: str | None = None,
         fast_scan: bool | None = None,
     ) -> None:
@@ -286,13 +336,24 @@ class VoiceIsolator:
             raise ValueError(
                 f"precision must be 'auto' or one of {sorted(PRECISIONS)},"
                 f" got {precision!r}")
-        self.device = torch.device(device) if device else default_device()
+        validate_mlx_cache_limit(device, mlx_cache_limit_mib)
+        self.device = resolve_device(device, precision)
+        self._torch_device = torch.device(
+            "cpu") if self.device == "mlx" else self.device
         if isinstance(model, str):
-            model = load_model(registry.resolve(model, mode), self.device)
+            model = backend_model_spec(model, mode, self.device)
+            if self.device == 'mlx' and model == 'voice-isolator-v1.5':
+                raise ValueError('MLX supports the v1 offline checkpoint; use'
+                                 ' --device mps or cpu for v1.5.')
+            model = load_model(registry.resolve(model, mode),
+                               self._torch_device)
         if precision == "auto":
-            precision = "bf16" if self.device.type == "cuda" else "fp32"
+            precision = "bf16" if self._torch_device.type == "cuda" else "fp32"
         self.precision = precision
-        self.model = model.to(self.device).eval()
+        self.model = model.to(self._torch_device).eval()
+        if self.device == 'mlx' and self.model.config.voice_policy_knob:
+            raise ValueError('MLX does not support voice-policy checkpoints;'
+                             ' use --device mps or cpu.')
         self.offline_passes = _passes(offline_passes, self.model.config, mode)
         self._check_vocals_passes()
         # what isolate()'s streams ask of stream(): its default until
@@ -319,6 +380,11 @@ class VoiceIsolator:
             self.policy = policy
         self._fast_scan_unproven = False
         self._choose_scan(fast_scan)
+        self._mlx = None
+        if self.device == "mlx":
+            # pylint: disable-next=import-outside-toplevel
+            from inworld.voice_isolation import mlx_runtime
+            self._mlx = mlx_runtime.Runtime(self.model, mlx_cache_limit_mib)
 
     def _choose_scan(self, fast_scan: bool | None) -> None:
         """Puts the offline scan in force: as ``fast_scan`` says, else as
@@ -351,6 +417,7 @@ class VoiceIsolator:
         window_frames: int | None = None,
         crossfade_frames: int | None = None,
         offline_passes: int | None = None,
+        mlx_cache_limit_mib: int | None = None,
         policy: str | None = None,
         fast_scan: bool | None = None,
     ) -> "VoiceIsolator":
@@ -374,6 +441,9 @@ class VoiceIsolator:
         from drifting. None takes the defaults (600 and 200 frames: 6 s
         windows with a 2 s crossfade); 0 turns the
         windows off, the attention then looking back over its whole cache.
+        ``device="mlx"`` opts into MLX on Apple silicon (auto or fp32 only).
+        ``mlx_cache_limit_mib`` optionally sets the process-wide MLX cache
+        limit in MiB before allocating Metal weights.
         ``precision``
         "auto" (the default) runs the
         network under bfloat16 autocast on a CUDA device, the precision it
@@ -402,6 +472,7 @@ class VoiceIsolator:
                    window_frames=window_frames,
                    crossfade_frames=crossfade_frames,
                    offline_passes=offline_passes,
+                   mlx_cache_limit_mib=mlx_cache_limit_mib,
                    policy=policy,
                    fast_scan=fast_scan)
 
@@ -628,7 +699,7 @@ class VoiceIsolator:
     def _autocast(self):
         if PRECISIONS[self.precision] is None:
             return contextlib.nullcontext()
-        return torch.autocast(self.device.type,
+        return torch.autocast(self._torch_device.type,
                               dtype=PRECISIONS[self.precision])
 
     def _stream_render(self, inp: torch.Tensor, lengths=None) -> torch.Tensor:
@@ -664,7 +735,8 @@ class VoiceIsolator:
             raise ValueError("The audio is empty: there is nothing to isolate.")
         if not torch.isfinite(x).all():
             raise ValueError("The audio contains NaN or infinite samples.")
-        a = audio_lib.resample(x, sample_rate, self.sample_rate).to(self.device)
+        a = audio_lib.resample(x, sample_rate,
+                               self.sample_rate).to(self._torch_device)
         return _Prepared(a, x.shape[-1], isinstance(audio, np.ndarray),
                          channels_last, x)
 
@@ -735,11 +807,12 @@ class VoiceIsolator:
         with torch.inference_mode(), self._autocast():
             if rest and self.model.vocals:
                 return self.model.separate(inp, **windows)
-            out = self.model.enhance(inp, **windows)
+            network = self._mlx or self.model
+            out = network.enhance(inp, **windows)
             # Each further pass reads the previous pass's output, in the
             # same chunks and precision.
             for _ in range(self.offline_passes - 1):
-                out = self.model.enhance(out, **windows)
+                out = network.enhance(out, **windows)
             return (out, None) if rest else out
 
     def _run(self,
@@ -914,14 +987,18 @@ class VoiceIsolator:
         if cuda_kernels is None:
             cuda_kernels = cuda_graphs or self._stream_on_kernels()
         kind = graphs.GraphedStream if cuda_graphs else streaming.Stream
-        return kind(self.model,
-                    block_frames=block_frames or self.block_frames,
-                    cache_frames=cache_frames or self.cache_frames,
-                    autocast_dtype=PRECISIONS[self.precision],
-                    lengths=lengths,
-                    window_frames=window,
-                    crossfade_frames=crossfade,
-                    cuda_kernels=cuda_kernels or cuda_graphs)
+        if self._mlx and (cuda_graphs or cuda_kernels):
+            raise ValueError(
+                "CUDA kernels and graphs are unavailable with MLX.")
+        create = self._mlx.stream if self._mlx else functools.partial(
+            kind, self.model)
+        return create(block_frames=block_frames or self.block_frames,
+                      cache_frames=cache_frames or self.cache_frames,
+                      autocast_dtype=PRECISIONS[self.precision],
+                      lengths=lengths,
+                      window_frames=window,
+                      crossfade_frames=crossfade,
+                      cuda_kernels=cuda_kernels or cuda_graphs)
 
 
 @dataclasses.dataclass

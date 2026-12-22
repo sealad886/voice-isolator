@@ -105,6 +105,19 @@ The package downloads and [verifies](https://github.com/inworld-ai/voice-isolato
 [inworld/voice-isolator-v1.5](https://huggingface.co/inworld/voice-isolator-v1.5) holds the offline model; the realtime model comes from [inworld/voice-isolator](https://huggingface.co/inworld/voice-isolator).
 `--model` and `VoiceIsolator()` also accept a checkpoint name, local path or `hf://<org>/<repo>/<file>[@<revision>]`.
 
+On Apple silicon with macOS 14 or later, run `pip install -e ".[mlx]"` from this checkout to opt into MLX on Metal.
+Run `voice-isolate-doctor --device mlx --full` to check both models, then `voice-isolate input.wav voice.wav --device mlx`.
+Python callers use `voice_isolation.VoiceIsolator(device="mlx")` or add `mode="streaming"` for live input.
+MLX uses float32 (`auto` or `fp32`) and the original v1 offline and realtime checkpoints. The neural network runs on Metal. PyTorch handles checkpoint loading, resampling, and audio framing and reconstruction on CPU.
+Selecting `mlx` requires Metal access and never silently switches to CPU.
+Live processing speed varies with hardware and stream settings. Test your target workload before using it live.
+
+If the MLX allocator cache grows under streaming, try a smaller cache before loading the model.
+CLI users can add `--mlx-cache-limit-mib 2048` with `--device mlx`.
+Python callers can pass `mlx_cache_limit_mib=2048` to `VoiceIsolator(...)` or `VoiceIsolator.load(...)` with `device="mlx"`.
+The backend warns during inference if the MLX reusable cache reaches 4 GiB.
+Omitting the option keeps the process’s existing MLX limit. An explicit value applies to all MLX work in the process. It limits the reusable cache, and active model and inference memory use additional space. Benchmark your workload before choosing the limit.
+
 ## Hardware
 
 Requires Python 3.10+ and PyTorch 2.1+. We tested v1.5 on NVIDIA A100 and CPU.

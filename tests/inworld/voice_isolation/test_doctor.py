@@ -111,6 +111,16 @@ def test_the_device_line_names_the_device_inference_picks(
     assert "INFO  device: inference runs on mps" in _lines(capsys)
 
 
+def test_mlx_followup_runs_the_same_backend(empty_cache, monkeypatch, capsys):
+    monkeypatch.setattr(isolator, "resolve_device", lambda device: device)
+
+    status = doctor.main(["--device", "mlx"])
+
+    assert status == 0
+    assert _lines(capsys)[-1].endswith(
+        "voice-isolate-doctor --full --device mlx")
+
+
 @pytest.mark.parametrize("matches", [True, False])
 def test_cached_weights_are_checked_against_the_registry(
         tmp_path, on_cpu, monkeypatch, capsys, matches):
@@ -176,18 +186,23 @@ def test_a_release_the_options_do_not_name_is_left_alone(
     ] == list(DEFAULT_MODELS[1:])
 
 
-def test_full_runs_every_given_checkpoint_and_is_all_set(
-        tiny_ckpt, empty_cache, capsys):
+@pytest.mark.parametrize("device", ["cpu", "mlx"])
+def test_full_runs_both_given_checkpoints_and_is_all_set(
+        tiny_ckpt, empty_cache, capsys, device):
+    if device == "mlx":
+        mx = pytest.importorskip("mlx.core", exc_type=ImportError)
+        if not mx.metal.is_available():
+            pytest.skip("MLX needs Metal")
 
     status = doctor.main([
         "--full", "--offline-model", tiny_ckpt, "--online-model", tiny_ckpt,
-        "--device", "cpu"
+        "--device", device
     ])
 
     lines = _lines(capsys)
     assert status == 0
-    assert lines.count(f"OK    {tiny_ckpt}: loads and runs on cpu") == 2
-    assert lines[-1] == (f"All set: {tiny_ckpt} and {tiny_ckpt} on cpu"
+    assert lines.count(f"OK    {tiny_ckpt}: loads and runs on {device}") == 2
+    assert lines[-1] == (f"All set: {tiny_ckpt} and {tiny_ckpt} on {device}"
                          f" (torch {torch.__version__})")
 
 
@@ -376,3 +391,15 @@ def test_json_carries_the_same_checks_and_summary(empty_cache, on_cpu, capsys):
     rows = [(c["level"], c["name"], c["message"]) for c in report["checks"]]
     assert [f"{level:<4}  {name}: {message}" for level, name, message in rows
            ] == text[:-1]
+
+
+def test_mlx_missing_fails_before_download(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "mlx.core", None)
+    monkeypatch.setattr(registry, "resolve",
+                        lambda *args: pytest.fail("download"))
+
+    status = doctor.main(["--device", "mlx", "--full", "--json"])
+
+    report = json.loads(capsys.readouterr().out)
+    assert status == 1 and not report["ok"]
+    assert "inworld-voice-isolation[mlx]" in report["checks"][-1]["message"]

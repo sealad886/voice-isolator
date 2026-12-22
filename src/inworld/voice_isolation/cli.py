@@ -153,8 +153,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--device",
         default=None,
-        help=("cuda | mps | cpu (default: cuda if available, else mps on an"
-              " Apple-silicon Mac with PyTorch 2.6 or later, else cpu)."),
+        help=(
+            "cuda | mps | mlx | cpu (default: cuda if available, else mps on an"
+            " Apple-silicon Mac with PyTorch 2.6 or later, else cpu)."),
+    )
+    p.add_argument(
+        "--mlx-cache-limit-mib",
+        type=int,
+        help="Set the process-wide MLX reusable cache limit in MiB.",
     )
     p.add_argument(
         "--precision",
@@ -162,7 +168,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=("auto", "fp32", "fp16", "bf16"),
         help=("Network precision: auto runs bf16 on a CUDA GPU, the precision"
               " the model was trained in, and float32 elsewhere (CPU, mps);"
-              " the others force one."),
+              " MLX supports only auto and fp32."),
     )
     p.add_argument(
         "--optimize",
@@ -515,6 +521,14 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit("--output-sr must be positive, or 0 to keep the input rate.")
     if args.background and args.mode != "offline":
         sys.exit("--background is available only in offline mode.")
+    try:
+        isolator.validate_mlx_cache_limit(args.device, args.mlx_cache_limit_mib)
+    except ValueError as error:
+        print(str(error).replace("mlx_cache_limit_mib",
+                                 "--mlx-cache-limit-mib").replace(
+                                     "device='mlx'", "--device mlx"),
+              file=sys.stderr)
+        return 1
     if args.policy and args.mode != "offline":
         sys.exit("--policy is available only in offline mode.")
     if args.mode != "offline" and (args.compile is not None or
@@ -537,9 +551,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(jobs)} file(s), {len(todo)} to do", flush=True)
     if not todo:
         return 0
-    device = (torch.device(args.device)
-              if args.device else isolator.default_device())
-    _limit_cpu_threads(device)
+    try:
+        device = isolator.resolve_device(args.device, args.precision)
+    except (RuntimeError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    if device != "mlx":
+        _limit_cpu_threads(device)
+    if device == "mlx":
+        if args.model == "voice-isolator-v1.5":
+            sys.exit("MLX supports the v1 offline checkpoint; use --device mps"
+                     " or cpu for v1.5.")
+        if args.optimize or args.compile or args.window_batch is not None:
+            sys.exit("--optimize, --compile and --window-batch are available"
+                     " with PyTorch devices only.")
     vi = isolator.VoiceIsolator.load(
         args.model,
         device=device,
@@ -550,6 +575,7 @@ def main(argv: list[str] | None = None) -> int:
         window_frames=args.window_frames,
         crossfade_frames=args.crossfade_frames,
         offline_passes=args.offline_passes,
+        mlx_cache_limit_mib=args.mlx_cache_limit_mib,
         fast_scan=False if args.no_fast_scan else None,
     )
     if args.policy:

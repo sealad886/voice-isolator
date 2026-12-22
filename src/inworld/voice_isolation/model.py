@@ -35,6 +35,7 @@ the vocals policy takes both channels of a stereo recording and lets them
 inform each other after every block.
 """
 
+import collections.abc
 import dataclasses
 import math
 
@@ -493,6 +494,8 @@ class Mamba(torch.nn.Module):
         fast: bool = False,
         kernels: bool = False,
         backwards: bool = False,
+        *,
+        return_state: bool = True,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         if fast and state is None and self.fast_scan:
             return self._forward_fast(x, backwards), None
@@ -512,9 +515,11 @@ class Mamba(torch.nn.Module):
             padding=0 if state is not None else self.conv1d.padding[0],
             groups=self.conv1d.groups,
         )[..., :frames]
-        needed = self.conv1d.kernel_size[0] - 1
-        padded = torch.nn.functional.pad(history, (needed, 0))
-        tail = padded[..., padded.shape[-1] - needed:]
+        tail = None
+        if return_state:
+            needed = self.conv1d.kernel_size[0] - 1
+            tail = history[..., max(0, history.shape[-1] - needed):]
+            tail = torch.nn.functional.pad(tail, (needed - tail.shape[-1], 0))
         u = torch.nn.functional.silu(convolved).transpose(1, 2)
         dt, b, c = torch.split(self.x_proj(u),
                                [self.dt_rank, self.d_state, self.d_state],
@@ -534,7 +539,8 @@ class Mamba(torch.nn.Module):
                                      autotune=False,
                                      use_c=fast and state is None and
                                      self.c_scan)
-        return self.out_proj(y.to(xz.dtype)), (tail, ssm)
+        return self.out_proj(y.to(
+            xz.dtype)), ((tail, ssm) if tail is not None else None)
 
     def _forward_fast(self, x: torch.Tensor, backwards: bool) -> torch.Tensor:
         """The forward from a zero state, its convolution and scan in float32.
@@ -604,7 +610,10 @@ class BidirectionalMamba(torch.nn.Module):
                 causal: bool = False,
                 fast: bool = False,
                 kernels: bool = False) -> torch.Tensor:
-        forward, _ = self.forward_blocks(x, fast=fast, kernels=kernels)
+        forward, _ = self.forward_blocks(x,
+                                         fast=fast,
+                                         kernels=kernels,
+                                         return_state=False)
         if self.causal:
             return self.norm(self.output_proj(forward + x))
         if causal:
@@ -616,7 +625,8 @@ class BidirectionalMamba(torch.nn.Module):
         else:
             backward, _ = self.backward_blocks(x.flip(1),
                                                fast=fast,
-                                               kernels=kernels)
+                                               kernels=kernels,
+                                               return_state=False)
             backward = backward.flip(1)
         return self.norm(
             self.output_proj(torch.cat((forward + x, backward + x), dim=-1)))
@@ -1284,8 +1294,15 @@ class VoiceIsolatorNetwork(torch.nn.Module):
         voice, rest = self._render(audio, chunk_seconds, overlap_seconds, True)
         return voice, rest
 
-    def _render(self, audio: torch.Tensor, chunk_seconds: float | None,
-                overlap_seconds: float | None, rest: bool) -> torch.Tensor:
+    def _render(
+        self,
+        audio: torch.Tensor,
+        chunk_seconds: float | None,
+        overlap_seconds: float | None,
+        rest: bool,
+        render: collections.abc.Callable[[torch.Tensor], torch.Tensor] |
+        None = None
+    ) -> torch.Tensor:
         """The stems [1 or 2, *audio.shape] of audio of any length."""
         default_chunk, default_overlap = self.default_window()
         chunk, overlap = window_samples(
@@ -1299,14 +1316,17 @@ class VoiceIsolatorNetwork(torch.nn.Module):
             audio = audio[None]
         n = audio.shape[-1]
         if n <= chunk:
-            out = self._stacked(audio, rest)
+            out = self._stacked(audio,
+                                rest) if render is None else render(audio)[None]
         else:
             out = audio.new_zeros(2 if rest else 1,
                                   *audio.shape,
                                   dtype=torch.float32)
             weight = audio.new_zeros(n, dtype=torch.float32)
             starts = list(range(0, n - chunk, chunk - overlap)) + [n - chunk]
-            rendered = self._render_windows(audio, starts, chunk, rest)
+            rendered = (self._render_windows(audio, starts, chunk, rest)
+                        if render is None else
+                        (render(audio[..., s:s + chunk])[None] for s in starts))
             for index, start in enumerate(starts):
                 end = start + chunk
                 w = torch.ones(chunk, device=audio.device)

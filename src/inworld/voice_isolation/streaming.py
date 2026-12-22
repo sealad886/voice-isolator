@@ -545,11 +545,6 @@ class Stream:
         self.sample_rate = config.sample_rate
         self.autocast_dtype = autocast_dtype
         self.cuda_kernels = cuda_kernels
-        self.states = [
-            _AttentionState()
-            if isinstance(block, modeling.DualPathAttention) else _MambaState()
-            for block in model.blocks
-        ]
         if (window_frames is None) != (crossfade_frames is None):
             raise ValueError("window_frames and crossfade_frames go together.")
         if window_frames is not None and not (0 < crossfade_frames <
@@ -559,23 +554,9 @@ class Stream:
         self.window_frames, self.crossfade_frames = (window_frames,
                                                      crossfade_frames)
         self.states_b = None
-        self._spare = [None] * len(self.states)
         self.boundaries = []
         device = model.window.device
-        # A windowed lane lasts its window and the crossfade before it; one
-        # that never outgrows the cache plus a block needs no compacting.
-        lane = (None if window_frames is None else window_frames +
-                crossfade_frames)
-        if lane is not None and lane <= self.cache_frames + block_frames:
-            capacity = lane
-        else:
-            capacity = self.cache_frames + max(self.cache_frames // 2,
-                                               block_frames)
-        self._bands = _packed_bands(model)
-        self._attention = _AttentionCache(self.cache_frames, capacity,
-                                          config.width // config.num_heads,
-                                          config.attention_window_frames,
-                                          device)
+        self._init_backend()
         self._rank = None
         self._audio = torch.zeros(1, 0, device=device)
         self._audio_base = 0
@@ -591,6 +572,32 @@ class Stream:
         self._closed = False
         self._limits = (None if lengths is None else
                         [int(n) // self.hop + 1 for n in lengths])
+
+    def _init_backend(self) -> None:
+        """Prepares the Torch band projections and attention caches."""
+        model = self.model
+        config = model.config
+        device = model.window.device
+        self.states = [
+            _AttentionState()
+            if isinstance(block, modeling.DualPathAttention) else _MambaState()
+            for block in model.blocks
+        ]
+        self._spare = [None] * len(self.states)
+        # A windowed lane lasts its window and the crossfade before it; one
+        # that never outgrows the cache plus a block needs no compacting.
+        lane = (None if self.window_frames is None else self.window_frames +
+                self.crossfade_frames)
+        if lane is not None and lane <= self.cache_frames + self.block_frames:
+            capacity = lane
+        else:
+            capacity = self.cache_frames + max(self.cache_frames // 2,
+                                               self.block_frames)
+        self._bands = _packed_bands(model)
+        self._attention = _AttentionCache(self.cache_frames, capacity,
+                                          config.width // config.num_heads,
+                                          config.attention_window_frames,
+                                          device)
 
     @property
     def latency_samples(self) -> int:

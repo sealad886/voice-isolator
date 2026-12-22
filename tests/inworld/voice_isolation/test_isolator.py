@@ -573,6 +573,35 @@ def test_mps_matches_cpu(tiny, mode):
     assert np.allclose(outs[1], outs[0], atol=1e-4)
 
 
+def test_mlx_default_keeps_the_supported_v1_release(monkeypatch):
+    resolved = []
+
+    def resolve(spec, mode):
+        resolved.append((spec, mode))
+        raise RuntimeError("stop after resolution")
+
+    monkeypatch.setattr(isolator_lib, "resolve_device",
+                        lambda device, precision: device)
+    monkeypatch.setattr(isolator_lib.registry, "resolve", resolve)
+
+    with pytest.raises(RuntimeError, match="stop after resolution"):
+        isolator_lib.VoiceIsolator.load(device="mlx")
+    with pytest.raises(ValueError, match="MLX supports the v1"):
+        isolator_lib.VoiceIsolator.load("voice-isolator-v1.5", device="mlx")
+
+    assert resolved == [("voice-isolator-v1", "offline")]
+
+
+def test_mlx_rejects_forced_half_precision_before_model_resolution():
+    with pytest.raises(ValueError, match="MLX supports only"):
+        isolator_lib.VoiceIsolator(device="mlx", precision="fp16")
+
+
+def test_low_level_torch_loader_points_to_mlx_entrypoint():
+    with pytest.raises(ValueError, match="VoiceIsolator.load"):
+        isolator_lib.load_model("unused", device="mlx")
+
+
 def test_optimize_offline_without_a_faster_scan_batches_windows_only(
         isolator, monkeypatch):
     monkeypatch.setattr(c_scan, "library", lambda: None)
