@@ -178,12 +178,16 @@ def test_readme_line_quotes_p50_realtime_and_memory():
         " realtime); 45s clip: every pass failed; 2.8 GB peak GPU memory")
 
 
+@pytest.mark.parametrize("device", ["cpu", "mlx"])
 def test_main_synthetic_with_the_tiny_model_writes_the_report(
-        identity_model, tmp_path, monkeypatch):
+        identity_model, tmp_path, monkeypatch, device):
     # pylint: disable-next=import-outside-toplevel
     from inworld.voice_isolation import isolator
 
     vi = isolator.VoiceIsolator(identity_model, device="cpu")
+    if device == "mlx":
+        # Report the public MLX device label without requiring Metal here.
+        vi.device = "mlx"
     monkeypatch.setattr(
         common,
         "isolator_runner",
@@ -210,7 +214,8 @@ def test_main_synthetic_with_the_tiny_model_writes_the_report(
     )
     speedtest.main()
     r = json.load(open(out, encoding="utf-8"))
-    assert r["synthetic"] and r["set_id"] is None and r["device_type"] == "cpu"
+    assert r["synthetic"] and r["set_id"] is None and r["device_type"] == device
+    assert r["peak_memory"] == ("Metal GPU (MLX)" if device == "mlx" else "CPU")
     g = r["groups"]["0.5s"]
     assert (g["summary"]["n"] == 2 and g["n_failed"] == 0 and
             g["realtime_p50"] > 0)

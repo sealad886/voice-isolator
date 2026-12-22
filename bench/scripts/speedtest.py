@@ -216,6 +216,7 @@ def main():
         return run_(x, a.chunk_seconds, a.overlap_seconds)
 
     dev = vi.device
+    device_type = str(dev).partition(":")[0]
     if a.synthetic:
         g = torch.Generator().manual_seed(0)
         clips = [(
@@ -230,20 +231,21 @@ def main():
         clips = [
             (grp, r["id"], common.load48(r["mix_path"])) for grp, r, _ in picked
         ]
-    sync = torch.cuda.synchronize if dev.type == "cuda" else None
-    if dev.type == "cuda":
+    sync = torch.cuda.synchronize if device_type == "cuda" else None
+    if device_type == "cuda":
         torch.cuda.reset_peak_memory_stats(dev)
     report = measure(run, clips, a.repeat, sync=sync)
     memory = (
         f"{torch.cuda.max_memory_allocated(dev) / 2**30:.1f} GB peak GPU memory"
-        if dev.type == "cuda" else "CPU")
+        if device_type == "cuda" else
+        "Metal GPU (MLX)" if device_type == "mlx" else "CPU")
     name = (torch.cuda.get_device_name(dev)
-            if dev.type == "cuda" else platform.processor() or "cpu")
+            if device_type == "cuda" else platform.processor() or "cpu")
     report.update({
         "check": "speed",
         "model": common.model_tag(a.model),
         "device": name,
-        "device_type": dev.type,
+        "device_type": device_type,
         "precision": a.precision,
         "mode": vi.mode,
         "lookahead_frames": vi.lookahead_frames,

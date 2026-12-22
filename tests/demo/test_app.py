@@ -416,6 +416,19 @@ def test_main_rejects_invalid_startup_before_loading_models(
     load.assert_not_called()
 
 
+def test_main_reports_unsupported_mlx_precision(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys, "argv",
+        ["app.py", "--examples", "", "--device", "mlx", "--precision", "fp16"])
+
+    with pytest.raises(SystemExit) as error:
+        app.main()
+
+    assert error.value.code == 2
+    assert "MLX supports only --precision auto or fp32." in capsys.readouterr(
+    ).err
+
+
 @pytest.mark.parametrize("variable",
                          ["GRADIO_TEMP_DIR", "GRADIO_EXAMPLES_CACHE"])
 @pytest.mark.parametrize("inside_cache", [False, True])
@@ -475,6 +488,7 @@ def test_routes_allow_examples_but_deny_private_sidecars(
 @pytest.mark.parametrize("device,kind,name,detail", [
     ("cpu", "cpu", "CPU", "Apple M4 Max · 3 threads"),
     ("mps", "metal", "Metal GPU", "Apple M4 Max"),
+    ("mlx", "metal", "Metal GPU (MLX)", "Apple M4 Max"),
     ("cuda", "gpu", "CUDA GPU", "NVIDIA L4"),
 ])
 def test_devices_are_named_for_people(monkeypatch, device, kind, name, detail):

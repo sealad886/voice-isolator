@@ -131,8 +131,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--device",
         default=None,
-        help=("cuda | mps | cpu (default: cuda if available, else mps on an"
-              " Apple-silicon Mac with PyTorch 2.6 or later, else cpu)."),
+        help=(
+            "cuda | mps | mlx | cpu (default: cuda if available, else mps on an"
+            " Apple-silicon Mac with PyTorch 2.6 or later, else cpu)."),
     )
     p.add_argument(
         "--precision",
@@ -140,7 +141,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=("auto", "fp32", "fp16", "bf16"),
         help=("Network precision: auto runs bf16 on a CUDA GPU, the precision"
               " the model was trained in, and float32 elsewhere (CPU, mps);"
-              " the others force one."),
+              " MLX supports only auto and fp32."),
     )
     p.add_argument(
         "--offline-passes",
@@ -447,9 +448,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(jobs)} file(s), {len(todo)} to do", flush=True)
     if not todo:
         return 0
-    device = (torch.device(args.device)
-              if args.device else isolator.default_device())
-    _limit_macos_cpu_threads(device)
+    try:
+        device = isolator.resolve_device(args.device, args.precision)
+    except (RuntimeError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    if device != "mlx":
+        _limit_macos_cpu_threads(device)
     vi = isolator.VoiceIsolator.load(
         args.model,
         device=device,

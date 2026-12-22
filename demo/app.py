@@ -125,7 +125,9 @@ class DemoModels:
     realtime_name: str = registry.MODE_MODELS["streaming"]
 
     def __post_init__(self):
-        if self.offline.device.type == self.realtime.device.type == "mps":
+        if all(
+                str(model.device).partition(":")[0] in ("mps", "mlx")
+                for model in (self.offline, self.realtime)):
             self.realtime_lock = self.offline_lock
 
 
@@ -228,6 +230,8 @@ class DeviceInfo:
 
 def describe_device(device: torch.device | str) -> DeviceInfo:
     """Describes an inference device for people rather than for PyTorch."""
+    if device == "mlx":
+        return DeviceInfo("metal", "Metal GPU (MLX)", processor_name())
     device = torch.device(device)
     if device.type == "cuda":
         return DeviceInfo("gpu", "CUDA GPU", torch.cuda.get_device_name(device))
@@ -646,7 +650,7 @@ def main():
     ap.add_argument("--online-model",
                     default=os.environ.get("VOICE_ISOLATION_ONLINE_MODEL",
                                            registry.REPO_ID))
-    ap.add_argument("--device", default=None)
+    ap.add_argument("--device", default=None, help="cpu, mps, mlx or cuda[:N]")
     ap.add_argument("--precision",
                     default="auto",
                     choices=("auto", "fp32", "fp16", "bf16"))
@@ -678,8 +682,11 @@ def main():
     if "OMP_NUM_THREADS" not in os.environ:
         torch.set_num_threads(min(torch.get_num_threads(), 4))
     print("Loading offline and realtime models…", flush=True)
-    models = load_models(args.offline_model, args.online_model, args.device,
-                         args.precision)
+    try:
+        models = load_models(args.offline_model, args.online_model, args.device,
+                             args.precision)
+    except (RuntimeError, ValueError) as error:
+        ap.error(str(error))
     warm_up(models)
     offline_device = describe_device(models.offline.device)
     realtime_device = describe_device(models.realtime.device)

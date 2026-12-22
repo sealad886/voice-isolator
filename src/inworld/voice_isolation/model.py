@@ -25,6 +25,7 @@ look-ahead). A causal checkpoint may bound its time attention to a window of
 frames (``attention_window_frames``); the stream keeps the same bound.
 """
 
+import collections.abc
 import dataclasses
 import math
 
@@ -765,6 +766,16 @@ class VoiceIsolatorNetwork(torch.nn.Module):
         where that window fades out, so the tail keeps a whole window of
         context.
         """
+        return self.render_windows(audio, self, chunk_seconds, overlap_seconds)
+
+    def render_windows(
+        self,
+        audio: torch.Tensor,
+        render: collections.abc.Callable[[torch.Tensor], torch.Tensor],
+        chunk_seconds: float | None = None,
+        overlap_seconds: float | None = None,
+    ) -> torch.Tensor:
+        """Crossfades full windows using the selected backend's renderer."""
         default_chunk, default_overlap = self.default_window()
         chunk, overlap = window_samples(
             default_chunk if chunk_seconds is None else chunk_seconds,
@@ -777,7 +788,7 @@ class VoiceIsolatorNetwork(torch.nn.Module):
             audio = audio[None]
         n = audio.shape[-1]
         if n <= chunk:
-            out = self(audio)
+            out = render(audio)
         else:
             out = audio.new_zeros(audio.shape[0], n, dtype=torch.float32)
             weight = audio.new_zeros(n, dtype=torch.float32)
@@ -796,7 +807,7 @@ class VoiceIsolatorNetwork(torch.nn.Module):
                                                   0.0,
                                                   overlap,
                                                   device=audio.device)
-                out[:, start:end] += self(audio[:, start:end]) * w
+                out[:, start:end] += render(audio[:, start:end]) * w
                 weight[start:end] += w
             out = out / weight.clamp(min=1e-6)
         out = out.float()

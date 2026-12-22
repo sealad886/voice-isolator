@@ -36,6 +36,7 @@ After `make install`, `make test` passes with nothing failing and these skips; `
 - The golden parity tests, without the released checkpoints under `models/` (or `VOICE_ISOLATION_GOLDEN_MODEL`).
   The checkpoints' expected checksums are in `src/inworld/voice_isolation/registry.py`.
 - The demo tests, without the `demo` extra.
+- The MLX tests, without the `mlx` extra and Metal access on Apple silicon.
 - The Mamba kernel tests, without the `fast` extra, which needs CUDA.
 - The `cuda` kernel and CUDA graph tests, without a CUDA GPU.
 - The autocast parity test, without a GPU.

@@ -73,6 +73,27 @@ def default_device() -> torch.device:
     return torch.device("cpu")
 
 
+def resolve_device(device: str | torch.device | None,
+                   precision: str = DEFAULT_PRECISION) -> torch.device | str:
+    """Resolves an explicit backend or picks the default PyTorch device."""
+    if device == "mlx":
+        if precision not in ("auto", "fp32"):
+            raise ValueError("MLX supports only --precision auto or fp32.")
+        try:
+            # pylint: disable-next=import-outside-toplevel
+            import mlx.core as mx
+        except (ImportError, OSError) as error:
+            raise RuntimeError(
+                "MLX needs Metal access on Apple silicon. Check GPU access or "
+                'install with pip install "inworld-voice-isolation[mlx]". '
+                f"Alternatively use --device cpu. ({error})") from error
+        if not mx.metal.is_available():
+            raise RuntimeError(
+                "MLX requires Metal on Apple silicon. Use --device cpu.")
+        return device
+    return torch.device(device) if device else default_device()
+
+
 def _windows(window_frames: int | None, crossfade_frames: int | None,
              default: tuple) -> tuple:
     """Resolves the stream's windowing: None takes the default, 0 turns it off.
@@ -183,8 +204,12 @@ def load_model(
     """Builds the isolator's network from a checkpoint, with its architecture.
 
     The architecture is always taken from the checkpoint (see
-    ``read_checkpoint``), never from arguments.
+    ``read_checkpoint``), never from arguments. This returns a PyTorch network.
+    Use ``VoiceIsolator.load(path, device="mlx")`` for MLX inference.
     """
+    if device == "mlx":
+        raise ValueError("load_model returns a PyTorch network. For MLX use "
+                         "VoiceIsolator.load(path, device='mlx').")
     architecture, state = read_checkpoint(path)
     return build_model(architecture, state, path, device)
 
@@ -246,13 +271,21 @@ class VoiceIsolator:
             raise ValueError(
                 f"precision must be 'auto' or one of {sorted(PRECISIONS)},"
                 f" got {precision!r}")
-        self.device = torch.device(device) if device else default_device()
+        self.device = resolve_device(device, precision)
+        self._torch_device = torch.device(
+            "cpu") if self.device == "mlx" else self.device
         if isinstance(model, str):
-            model = load_model(registry.resolve(model, mode), self.device)
+            model = load_model(registry.resolve(model, mode),
+                               self._torch_device)
         if precision == "auto":
-            precision = "bf16" if self.device.type == "cuda" else "fp32"
+            precision = "bf16" if self._torch_device.type == "cuda" else "fp32"
         self.precision = precision
-        self.model = model.to(self.device).eval()
+        self.model = model.to(self._torch_device).eval()
+        self._mlx = None
+        if self.device == "mlx":
+            # pylint: disable-next=import-outside-toplevel
+            from inworld.voice_isolation import mlx_runtime
+            self._mlx = mlx_runtime.Runtime(self.model)
         self.offline_passes = _passes(offline_passes, self.model.config, mode)
         if block_frames < 1:
             raise ValueError("block_frames must be at least 1.")
@@ -303,6 +336,7 @@ class VoiceIsolator:
         from drifting. None takes the defaults (600 and 200 frames: 6 s
         windows with a 2 s crossfade); 0 turns the
         windows off, the attention then looking back over its whole cache.
+        ``device="mlx"`` opts into MLX on Apple silicon (auto or fp32 only).
         ``precision``
         "auto" (the default) runs the
         network under bfloat16 autocast on a CUDA device, the precision it
@@ -399,7 +433,7 @@ class VoiceIsolator:
     def _autocast(self):
         if PRECISIONS[self.precision] is None:
             return contextlib.nullcontext()
-        return torch.autocast(self.device.type,
+        return torch.autocast(self._torch_device.type,
                               dtype=PRECISIONS[self.precision])
 
     def _stream_render(self, inp: torch.Tensor, lengths=None) -> torch.Tensor:
@@ -420,7 +454,8 @@ class VoiceIsolator:
             raise ValueError("The audio is empty: there is nothing to isolate.")
         if not torch.isfinite(x).all():
             raise ValueError("The audio contains NaN or infinite samples.")
-        a = audio_lib.resample(x, sample_rate, self.sample_rate).to(self.device)
+        a = audio_lib.resample(x, sample_rate,
+                               self.sample_rate).to(self._torch_device)
         return _Prepared(a, x.shape[-1], isinstance(audio, np.ndarray))
 
     def _finish(self, y, p: "_Prepared", sample_rate, output_sample_rate):
@@ -444,11 +479,12 @@ class VoiceIsolator:
             return out if batched else out[0]
         windows = {k: v for k, v in chunk_kwargs.items() if k != "lengths"}
         with torch.inference_mode(), self._autocast():
-            out = self.model.enhance(inp, **windows)
+            network = self._mlx or self.model
+            out = network.enhance(inp, **windows)
             # Each further pass reads the previous pass's output, in the
             # same chunks and precision.
             for _ in range(self.offline_passes - 1):
-                out = self.model.enhance(out, **windows)
+                out = network.enhance(out, **windows)
             return out
 
     def _run(self, audio, sample_rate, output_sample_rate, chunk_kwargs):
@@ -557,13 +593,16 @@ class VoiceIsolator:
             (self.window_frames or 0, self.crossfade_frames or
              STREAM_CROSSFADE_FRAMES))
         kind = graphs.GraphedStream if cuda_graphs else streaming.Stream
-        return kind(self.model,
-                    block_frames=block_frames or self.block_frames,
-                    cache_frames=cache_frames or self.cache_frames,
-                    autocast_dtype=PRECISIONS[self.precision],
-                    lengths=lengths,
-                    window_frames=window,
-                    crossfade_frames=crossfade)
+        if self._mlx and cuda_graphs:
+            raise ValueError("CUDA graphs are unavailable with MLX.")
+        create = self._mlx.stream if self._mlx else functools.partial(
+            kind, self.model)
+        return create(block_frames=block_frames or self.block_frames,
+                      cache_frames=cache_frames or self.cache_frames,
+                      autocast_dtype=PRECISIONS[self.precision],
+                      lengths=lengths,
+                      window_frames=window,
+                      crossfade_frames=crossfade)
 
 
 @dataclasses.dataclass

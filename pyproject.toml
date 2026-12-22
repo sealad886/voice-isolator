@@ -28,6 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mlx = ["mlx>=0.30; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 fast = ["mamba-ssm>=2.2", "causal-conv1d>=1.4"]
 demucs = ["demucs==4.0.1"]
 docs = ["matplotlib"]

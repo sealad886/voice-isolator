@@ -569,3 +569,13 @@ def test_mps_matches_cpu(tiny, mode):
     ]
     assert outs[1].dtype == outs[0].dtype and outs[1].shape == outs[0].shape
     assert np.allclose(outs[1], outs[0], atol=1e-4)
+
+
+def test_mlx_rejects_forced_half_precision_before_model_resolution():
+    with pytest.raises(ValueError, match="MLX supports only"):
+        isolator_lib.VoiceIsolator(device="mlx", precision="fp16")
+
+
+def test_low_level_torch_loader_points_to_mlx_entrypoint():
+    with pytest.raises(ValueError, match="VoiceIsolator.load"):
+        isolator_lib.load_model("unused", device="mlx")

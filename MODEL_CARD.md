@@ -101,6 +101,13 @@ The weights download on first use, and their checksums are verified.
 The mode picks the checkpoint: `voice-isolator-v1` offline, `voice-isolator-v1-realtime` for streaming.
 CUDA is used when available, Apple's Metal backend (`mps`) on an Apple-silicon Mac with PyTorch 2.6 or later, and the CPU otherwise; `--device` picks one.
 
+On Apple silicon with macOS 14 or later, run `pip install -e ".[mlx]"` from this checkout to opt into MLX on Metal.
+Run `voice-isolate-doctor --device mlx --full` to check both models, then `voice-isolate input.wav voice.wav --device mlx`.
+Python callers use `voice_isolation.VoiceIsolator(device="mlx")` or add `mode="streaming"` for live input.
+MLX uses float32 (`auto` or `fp32`) and the same checkpoints. The neural network runs on Metal. PyTorch handles checkpoint loading, resampling, and audio framing and reconstruction on CPU.
+Selecting `mlx` requires Metal access and never silently switches to CPU.
+Live processing speed varies with hardware and stream settings. Test your target workload before using it live.
+
 The code, the [interactive demo](https://github.com/inworld-ai/voice-isolator/blob/main/demo/README.md) and the [benchmark](https://github.com/inworld-ai/voice-isolator/blob/main/bench/README.md) are on GitHub: [inworld-ai/voice-isolator](https://github.com/inworld-ai/voice-isolator).
 The demo loads both models at startup: **Offline** processes files and samples into voice and background audio; **Online** streams the microphone for up to 60 seconds with updating waveforms and spectrograms, pausing capture before playback.
 

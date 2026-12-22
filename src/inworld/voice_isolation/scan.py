@@ -38,7 +38,8 @@ BLOCK = 64
 BLOCK_BYTES = 1 << 28
 METAL_STATES = 16
 _KERNEL: dict = {}
-_METAL_SOURCE = """
+_METAL_HEADER = """
+#define SCAN_CAPACITY 16
 #include <metal_stdlib>
 using namespace metal;
 
@@ -64,13 +65,15 @@ kernel void selective_scan(
     constant uint& gated [[buffer(14)]],
     constant uint& carrying [[buffer(15)]],
     uint index [[thread_position_in_grid]]) {
+"""
+METAL_BODY = """
   if (index >= batch * channels) {
     return;
   }
   const uint row = index / channels;
   const uint channel = index % channels;
-  float h[16];
-  float rate[16];
+  float h[SCAN_CAPACITY];
+  float rate[SCAN_CAPACITY];
   for (uint n = 0; n < SCAN_STATE_COUNT; ++n) {
     rate[n] = a[channel * SCAN_STATE_COUNT + n];
     h[n] = carrying ? carried[index * SCAN_STATE_COUNT + n] : 0.0f;
@@ -97,8 +100,8 @@ kernel void selective_scan(
   for (uint n = 0; n < SCAN_STATE_COUNT; ++n) {
     last[index * SCAN_STATE_COUNT + n] = h[n];
   }
-}
 """
+_METAL_SOURCE = _METAL_HEADER + METAL_BODY + "}\n"
 
 
 def kernel():

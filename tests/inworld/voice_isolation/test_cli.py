@@ -697,3 +697,30 @@ def test_a_hard_link_in_another_case_is_not_taken_for_ignored_case(
     os.link(folder / "readme", folder / "README")
 
     assert not cli._ignores_case(str(folder))
+
+
+def test_mlx_missing_reports_install_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "mlx.core", None)
+    source = tmp_path / "in.wav"
+    audio_lib.save_audio(str(source), _sine(0.1), SR)
+
+    status = cli.main(
+        [str(source), str(tmp_path / "out.wav"), "--device", "mlx"])
+
+    assert status == 1
+    assert "inworld-voice-isolation[mlx]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("precision", ["fp16", "bf16"])
+def test_mlx_rejects_half_precision_before_loading(tmp_path, capsys, precision):
+    source = tmp_path / "in.wav"
+    audio_lib.save_audio(str(source), _sine(0.1), SR)
+
+    status = cli.main([
+        str(source),
+        str(tmp_path / "out.wav"), "--device", "mlx", "--precision", precision
+    ])
+
+    assert status == 1
+    assert "MLX supports only --precision auto or fp32" in capsys.readouterr(
+    ).err

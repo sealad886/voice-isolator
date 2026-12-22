@@ -140,12 +140,17 @@ def test_reference_signal_rejects_silence_and_half_level(meta_path):
     CASES,
     ids=[os.path.basename(os.path.dirname(c)) for c in CASES],
 )
-def test_golden_parity(meta_path):
+@pytest.mark.parametrize("device", ["cpu", "mlx"])
+def test_golden_parity(meta_path, device):
+    if device == "mlx":
+        mx = pytest.importorskip("mlx.core", exc_type=ImportError)
+        if not mx.metal.is_available():
+            pytest.skip("MLX needs Metal")
     d = os.path.dirname(meta_path)
     meta = json.load(open(meta_path, encoding="utf-8"))
     vi = isolator.VoiceIsolator.load(
         _model_path(meta),
-        device="cpu",
+        device=device,
         precision=meta.get("precision", "fp32"),
         mode=meta.get("mode", "offline"),
         lookahead_frames=int(meta.get("lookahead_frames", 0)),
