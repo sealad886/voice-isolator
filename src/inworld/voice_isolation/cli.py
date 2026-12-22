@@ -136,6 +136,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             " Apple-silicon Mac with PyTorch 2.6 or later, else cpu)."),
     )
     p.add_argument(
+        "--mlx-cache-limit-mib",
+        type=int,
+        help="Set the process-wide MLX reusable cache limit in MiB.",
+    )
+    p.add_argument(
         "--precision",
         default="auto",
         choices=("auto", "fp32", "fp16", "bf16"),
@@ -437,6 +442,14 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit("--output-sr must be positive, or 0 to keep the input rate.")
     if args.background and args.mode != "offline":
         sys.exit("--background is available only in offline mode.")
+    try:
+        isolator.validate_mlx_cache_limit(args.device, args.mlx_cache_limit_mib)
+    except ValueError as error:
+        print(str(error).replace("mlx_cache_limit_mib",
+                                 "--mlx-cache-limit-mib").replace(
+                                     "device='mlx'", "--device mlx"),
+              file=sys.stderr)
+        return 1
     include_background = args.mode == "offline" and not args.no_background
     jobs, resume = _outputs(args.input, args.output, args.shard,
                             args.num_shards, include_background,
@@ -465,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         window_frames=args.window_frames,
         crossfade_frames=args.crossfade_frames,
         offline_passes=args.offline_passes,
+        mlx_cache_limit_mib=args.mlx_cache_limit_mib,
     )
     subtype = "FLOAT" if args.float32 else "PCM_16"
     t0, ok = time.time(), 0

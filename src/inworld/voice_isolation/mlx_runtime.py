@@ -13,6 +13,8 @@
 # limitations under the License.
 """MLX inference sharing the audio and window contracts with Torch."""
 
+import warnings
+
 import mlx.core as mx
 import numpy as np
 import torch
@@ -21,11 +23,31 @@ from inworld.voice_isolation import mlx_model
 from inworld.voice_isolation import model as modeling
 from inworld.voice_isolation import streaming
 
+_CACHE_WARNING_BYTES = 4 * 1024**3
+
+
+def _warn_if_cache_large() -> None:
+    if mx.get_cache_memory() >= _CACHE_WARNING_BYTES:
+        warnings.warn(
+            "MLX is holding at least 4 GiB of reusable Metal buffers, which "
+            "can increase memory pressure and slow streaming. In the Python "
+            "process that runs inference, try calling "
+            "mlx.core.set_cache_limit(2 * 1024**3) before loading the model. "
+            "This affects all MLX workloads in the process. See the MLX "
+            "setup in the Voice Isolator README. CLI users can pass "
+            "--mlx-cache-limit-mib 2048.",
+            RuntimeWarning,
+        )
+
 
 class Runtime:
     """One set of Metal weights shared by all streams of an isolator."""
 
-    def __init__(self, model: modeling.VoiceIsolatorNetwork) -> None:
+    def __init__(self,
+                 model: modeling.VoiceIsolatorNetwork,
+                 cache_limit_mib: int | None = None) -> None:
+        if cache_limit_mib is not None:
+            mx.set_cache_limit(cache_limit_mib * 1024**2)
         self.model = model
         with mx.stream(mx.gpu):
             self.network = mlx_model.Network(model)
@@ -47,6 +69,7 @@ class Runtime:
         raw = self.network.predict(mx.array(spectrum.numpy()), self.position,
                                    None, 0)
         delta = self.model.correction(torch.from_numpy(np.array(raw)), spectrum)
+        _warn_if_cache_large()
         return audio + self.model.istft(delta, audio.shape[-1])
 
     def stream(self, **kwargs) -> streaming.Stream:
@@ -87,4 +110,6 @@ class _Stream(streaming.Stream):
                     self.boundaries.append(self._frames + frames)
                     self.states, self.states_b = self.states_b, None
             mx.eval(raw, self.states, self.states_b or {})
-            return torch.from_numpy(np.array(raw)).permute(2, 0, 1, 3)
+            output = torch.from_numpy(np.array(raw)).permute(2, 0, 1, 3)
+            _warn_if_cache_large()
+            return output

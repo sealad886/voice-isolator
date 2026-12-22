@@ -724,3 +724,34 @@ def test_mlx_rejects_half_precision_before_loading(tmp_path, capsys, precision):
     assert status == 1
     assert "MLX supports only --precision auto or fp32" in capsys.readouterr(
     ).err
+
+
+@pytest.mark.parametrize(("device", "limit", "message"), [
+    ("cpu", "2048", "requires --device mlx"),
+    ("mlx", "0", "must be a positive integer"),
+    ("mlx", str(2**44), "is too large"),
+])
+def test_mlx_cache_limit_invalid(device, limit, message, capsys):
+    result = cli.main([
+        "in.wav", "out.wav", "--device", device, "--mlx-cache-limit-mib", limit
+    ])
+
+    assert result == 1
+    assert f"--mlx-cache-limit-mib {message}" in capsys.readouterr().err
+
+
+def test_mlx_cache_limit_forwarded(tmp_path, monkeypatch):
+    source = tmp_path / "in.wav"
+    sf.write(source, [0.0] * 80, SR)
+    monkeypatch.setattr(cli.isolator, "resolve_device",
+                        lambda device, precision: device)
+
+    with mock.patch.object(cli.isolator.VoiceIsolator, "load") as load:
+        load.return_value.isolate.return_value = torch.zeros(80)
+        assert cli.main([
+            str(source),
+            str(tmp_path / "out.wav"), "--device", "mlx",
+            "--mlx-cache-limit-mib", "2048"
+        ]) == 0
+
+    assert load.call_args.kwargs["mlx_cache_limit_mib"] == 2048

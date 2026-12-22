@@ -94,6 +94,22 @@ def resolve_device(device: str | torch.device | None,
     return torch.device(device) if device else default_device()
 
 
+def validate_mlx_cache_limit(device: str | torch.device | None,
+                             limit_mib: int | None) -> None:
+    """Validates the optional MLX cache limit before model loading."""
+    if limit_mib is None:
+        return
+    if device != "mlx":
+        raise ValueError("mlx_cache_limit_mib requires device='mlx'.")
+    if (not isinstance(limit_mib, int) or isinstance(limit_mib, bool) or
+            limit_mib < 1):
+        raise ValueError("mlx_cache_limit_mib must be a positive integer.")
+    # MLX accepts a 64-bit byte count on Apple silicon.
+    if limit_mib >= 2**44:
+        raise ValueError(
+            "mlx_cache_limit_mib is too large to express in bytes.")
+
+
 def _windows(window_frames: int | None, crossfade_frames: int | None,
              default: tuple) -> tuple:
     """Resolves the stream's windowing: None takes the default, 0 turns it off.
@@ -262,6 +278,7 @@ class VoiceIsolator:
         window_frames: int | None = None,
         crossfade_frames: int | None = None,
         offline_passes: int | None = None,
+        mlx_cache_limit_mib: int | None = None,
     ) -> None:
         # The digest-bound benchmark helpers still pass stage2=None.
         if stage2 is not None:
@@ -271,6 +288,7 @@ class VoiceIsolator:
             raise ValueError(
                 f"precision must be 'auto' or one of {sorted(PRECISIONS)},"
                 f" got {precision!r}")
+        validate_mlx_cache_limit(device, mlx_cache_limit_mib)
         self.device = resolve_device(device, precision)
         self._torch_device = torch.device(
             "cpu") if self.device == "mlx" else self.device
@@ -281,11 +299,6 @@ class VoiceIsolator:
             precision = "bf16" if self._torch_device.type == "cuda" else "fp32"
         self.precision = precision
         self.model = model.to(self._torch_device).eval()
-        self._mlx = None
-        if self.device == "mlx":
-            # pylint: disable-next=import-outside-toplevel
-            from inworld.voice_isolation import mlx_runtime
-            self._mlx = mlx_runtime.Runtime(self.model)
         self.offline_passes = _passes(offline_passes, self.model.config, mode)
         if block_frames < 1:
             raise ValueError("block_frames must be at least 1.")
@@ -300,6 +313,11 @@ class VoiceIsolator:
         self._lookahead = 0
         self.lookahead_frames = lookahead_frames
         self.mode = mode
+        self._mlx = None
+        if self.device == "mlx":
+            # pylint: disable-next=import-outside-toplevel
+            from inworld.voice_isolation import mlx_runtime
+            self._mlx = mlx_runtime.Runtime(self.model, mlx_cache_limit_mib)
 
     @classmethod
     def load(
@@ -315,6 +333,7 @@ class VoiceIsolator:
         window_frames: int | None = None,
         crossfade_frames: int | None = None,
         offline_passes: int | None = None,
+        mlx_cache_limit_mib: int | None = None,
     ) -> "VoiceIsolator":
         """Loads a released model, an ``hf://`` spec or a local checkpoint.
 
@@ -337,6 +356,8 @@ class VoiceIsolator:
         windows with a 2 s crossfade); 0 turns the
         windows off, the attention then looking back over its whole cache.
         ``device="mlx"`` opts into MLX on Apple silicon (auto or fp32 only).
+        ``mlx_cache_limit_mib`` optionally sets the process-wide MLX cache
+        limit in MiB before allocating Metal weights.
         ``precision``
         "auto" (the default) runs the
         network under bfloat16 autocast on a CUDA device, the precision it
@@ -357,7 +378,8 @@ class VoiceIsolator:
                    cache_frames=cache_frames,
                    window_frames=window_frames,
                    crossfade_frames=crossfade_frames,
-                   offline_passes=offline_passes)
+                   offline_passes=offline_passes,
+                   mlx_cache_limit_mib=mlx_cache_limit_mib)
 
     @property
     def sample_rate(self) -> int:
